@@ -118,6 +118,7 @@
   big.addEventListener('click', function (e) { if (e.target === big || e.target.classList.contains('x')) big.hidden = true; });
   $('ph-prev').onclick = function () { showBig(bigI - 1); };
   $('ph-next').onclick = function () { showBig(bigI + 1); };
+  window.__photoBig = showBig;
   frame.addEventListener('click', function () { showBig(0); });
   frame.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showBig(0); } });
   function showFrame() {
@@ -129,12 +130,13 @@
       var n = frame.querySelector('i'); n.hidden = L.length < 2; n.textContent = '+' + (L.length - 1);
     }
     syncFrame();
+    if (window.__photo3dSet) window.__photo3dSet(L);
   }
   function busy() {
     var b = $('bar'), p = $('panel'), k = $('picker'), l = $('loading');
     return (b && !b.hidden) || (p && !p.hidden) || (k && !k.hidden) || (l && document.body.contains(l) && !l.classList.contains('gone'));
   }
-  function syncFrame() { frame.hidden = !frame.dataset.has || busy(); }
+  function syncFrame() { frame.hidden = !frame.dataset.has || busy() || !!window.__photo3d; }
   setInterval(syncFrame, 400);
 
   /* ---------- image shrinking ---------- */
