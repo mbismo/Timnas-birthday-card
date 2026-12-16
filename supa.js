@@ -13,8 +13,12 @@
 
   // owner key from the link
   var m = location.hash.match(/owner=([A-Za-z0-9]{16,64})/);
-  if (m) { LS.set('card.owner', m[1]); history.replaceState(null, '', location.pathname + location.search); }
+  if (m) LS.set('card.owner', m[1]);
+  var vm = location.hash.match(/view=([A-Za-z0-9]{16,64})/);
+  if (vm) LS.set('card.view', vm[1]);
+  if (m || vm) history.replaceState(null, '', location.pathname + location.search);
   var ownerKey = LS.get('card.owner');
+  var viewKey = LS.get('card.view');
   var me = LS.get('card.me');
   if (!me || !/^[a-z0-9]{8,32}$/.test(me.id || '') || !me.secret) { me = { id: rnd(16), secret: rnd(32), name: '', joined: false }; LS.set('card.me', me); }
 
@@ -23,11 +27,7 @@
     if (!r.ok) { var e = new Error('rpc ' + fn + ' ' + r.status); e.code = r.status === 401 || r.status === 403 ? 'permission_denied' : 'unavailable'; throw e; }
     return r.json();
   }
-  async function rest(q) {
-    var r = await fetch(URL_ + '/rest/v1/docs?' + q, { headers: H });
-    if (!r.ok) throw new Error('rest ' + r.status);
-    return r.json();
-  }
+  function creds(o) { o.p_id = me.id; o.p_secret = me.secret; o.p_owner = ownerKey || null; o.p_view = viewKey || null; return o; }
 
   var isOwner = false;
   var ownerCheck = ownerKey ? rpc('am_owner', { p_owner: ownerKey }).then(function (v) { isOwner = v === true; return isOwner; }).catch(function () { return false; }) : Promise.resolve(false);
@@ -83,7 +83,7 @@
   function doc(path) {
     return {
       id: path.split('/')[1],
-      get: async function () { var r = await rest('select=data&path=eq.' + encodeURIComponent(path)); return snapDoc(path, r[0] ? r[0].data : null); },
+      get: async function () { var r = await rpc('get_docs', creds({ p_paths: [path] })); return snapDoc(path, r[0] ? r[0].data : null); },
       set: async function (data) {
         if (/^(notes|photos)\//.test(path) && !(await ensureJoined())) { var e0 = new Error('not signed'); e0.code = 'unauthenticated'; throw e0; }
         var ok = await rpc('put_doc', { p_path: path, p_data: data, p_id: me.id, p_secret: me.secret, p_owner: ownerKey || null });
@@ -111,12 +111,12 @@
     if (s.dead || s.busy) return;
     s.busy = true;
     try {
-      var list = await rest('select=path,updated_at&path=like.' + encodeURIComponent(s.c + '/*'));
+      var list = await rpc('list_docs', creds({ p_coll: s.c }));
       var seen = new Set(), changed = [], changes = [];
       list.forEach(function (r) { seen.add(r.path); if (s.known.get(r.path) !== r.updated_at) changed.push(r.path); });
       for (var i = 0; i < changed.length; i += 20) {
         var part = changed.slice(i, i + 20);
-        var rows = await rest('select=path,data,updated_at&path=in.(' + part.map(function (p) { return '"' + p + '"'; }).map(encodeURIComponent).join(',') + ')');
+        var rows = await rpc('get_docs', creds({ p_paths: part }));
         rows.forEach(function (r) { changes.push({ type: s.known.has(r.path) ? 'modified' : 'added', doc: snapDoc(r.path, r.data) }); s.known.set(r.path, r.updated_at); });
       }
       s.known.forEach(function (_, p) { if (!seen.has(p)) { s.known.delete(p); changes.push({ type: 'removed', doc: snapDoc(p, null) }); } });
@@ -149,7 +149,7 @@
     profiles: async function (ids) {
       var out = {}, need = ids.filter(function (x) { return !names.has(x); });
       if (need.length) {
-        try { (await rpc('signer_names', { p_ids: need })).forEach(function (r) { names.set(r.id, r.name); }); } catch (_) {}
+        try { (await rpc('signer_names', creds({ p_ids: need }))).forEach(function (r) { names.set(r.id, r.name); }); } catch (_) {}
       }
       ids.forEach(function (x) { out[x] = { name: names.get(x) || '' }; });
       return out;
