@@ -12,13 +12,14 @@
   function rnd(n) { var a = new Uint8Array(n), s = 'abcdefghijklmnopqrstuvwxyz0123456789', o = ''; crypto.getRandomValues(a); for (var i = 0; i < n; i++) o += s[a[i] % 36]; return o; }
 
   // owner key from the link
+  // Powers come only from the link being used right now; nothing is remembered between visits.
+  try { localStorage.removeItem('card.owner'); localStorage.removeItem('card.view'); } catch (_) {}
   var m = location.hash.match(/owner=([A-Za-z0-9]{16,64})/);
-  if (m) LS.set('card.owner', m[1]);
   var vm = location.hash.match(/view=([A-Za-z0-9]{16,64})/);
-  if (vm) LS.set('card.view', vm[1]);
-  if (m || vm) history.replaceState(null, '', location.pathname + location.search);
-  var ownerKey = LS.get('card.owner');
-  var viewKey = LS.get('card.view');
+  var ownerKey = m ? m[1] : null;
+  var viewKey = vm ? vm[1] : null;
+  var startHash = location.hash;
+  addEventListener('hashchange', function () { if (location.hash !== startHash) location.reload(); });
   var me = LS.get('card.me');
   if (!me || !/^[a-z0-9]{8,32}$/.test(me.id || '') || !me.secret) { me = { id: rnd(16), secret: rnd(32), name: '', joined: false }; LS.set('card.me', me); }
 
@@ -31,6 +32,18 @@
 
   var isOwner = false;
   var ownerCheck = ownerKey ? rpc('am_owner', { p_owner: ownerKey }).then(function (v) { isOwner = v === true; return isOwner; }).catch(function () { return false; }) : Promise.resolve(false);
+  var mode = rpc('my_access', { p_owner: ownerKey || null, p_view: viewKey || null }).catch(function () { return 'guest'; });
+  mode.then(function (md) {
+    if (md === 'guest') return;
+    function put() {
+      var b = document.createElement('div');
+      b.id = 'mode-badge';
+      b.textContent = md === 'owner' ? 'Organiser view' : 'Birthday view: all messages';
+      b.style.cssText = 'position:fixed;z-index:9;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top,0px) + 12px);background:#e9c46a;color:#1b1630;font:600 12px/1 "Josefin Sans",sans-serif;letter-spacing:.08em;text-transform:uppercase;padding:7px 12px;border-radius:99px;box-shadow:0 4px 16px rgba(0,0,0,.4);pointer-events:none';
+      document.body.appendChild(b);
+    }
+    document.body ? put() : addEventListener('DOMContentLoaded', put);
+  });
 
   /* ---------- name prompt ---------- */
   var css = document.createElement('style');
