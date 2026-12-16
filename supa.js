@@ -33,7 +33,10 @@
   var isOwner = false;
   var ownerCheck = ownerKey ? rpc('am_owner', { p_owner: ownerKey }).then(function (v) { isOwner = v === true; return isOwner; }).catch(function () { return false; }) : Promise.resolve(false);
   var mode = rpc('my_access', { p_owner: ownerKey || null, p_view: viewKey || null }).catch(function () { return 'guest'; });
+  var allView = false;
   mode.then(function (md) {
+    allView = md !== 'guest';
+    subs.forEach(function (x) { if (x.c === 'notes') { x.sent.clear(); poll(x); } });
     if (md === 'guest') return;
     function put() {
       var b = document.createElement('div');
@@ -99,7 +102,7 @@
       get: async function () { var r = await rpc('get_docs', creds({ p_paths: [path] })); return snapDoc(path, r[0] ? r[0].data : null); },
       set: async function (data) {
         if (/^(notes|photos)\//.test(path) && !(await ensureJoined())) { var e0 = new Error('not signed'); e0.code = 'unauthenticated'; throw e0; }
-        var ok = await rpc('put_doc', { p_path: path, p_data: data, p_id: me.id, p_secret: me.secret, p_owner: ownerKey || null });
+        var ok = await rpc('put_doc', { p_path: path, p_data: prepareWrite(path, data), p_id: me.id, p_secret: me.secret, p_owner: ownerKey || null });
         if (ok !== true) { var e = new Error('not allowed'); e.code = 'permission_denied'; throw e; }
         poke();
       },
@@ -114,7 +117,7 @@
     return {
       doc: function (id) { return doc(c + '/' + id); },
       onSnapshot: function (cb, err) {
-        var s = { c: c, cb: cb, err: err, known: new Map(), first: true, dead: false };
+        var s = { c: c, cb: cb, err: err, known: new Map(), raw: new Map(), sent: new Map(), first: true, dead: false };
         subs.push(s); poll(s);
         return function () { s.dead = true; };
       }
@@ -130,9 +133,16 @@
       for (var i = 0; i < changed.length; i += 20) {
         var part = changed.slice(i, i + 20);
         var rows = await rpc('get_docs', creds({ p_paths: part }));
-        rows.forEach(function (r) { changes.push({ type: s.known.has(r.path) ? 'modified' : 'added', doc: snapDoc(r.path, r.data) }); s.known.set(r.path, r.updated_at); });
+        rows.forEach(function (r) { s.raw.set(r.path, r.data); s.known.set(r.path, r.updated_at); });
       }
-      s.known.forEach(function (_, p) { if (!seen.has(p)) { s.known.delete(p); changes.push({ type: 'removed', doc: snapDoc(p, null) }); } });
+      s.known.forEach(function (_, p) { if (!seen.has(p)) { s.known.delete(p); s.raw.delete(p); } });
+      if (s.c === 'notes') computePages(s);
+      s.raw.forEach(function (d, p) {
+        var out = s.c === 'notes' ? shiftItems(d, pageOff.get(p.split('/')[1]) || 0) : d;
+        var js = JSON.stringify(out);
+        if (s.sent.get(p) !== js) { changes.push({ type: s.sent.has(p) ? 'modified' : 'added', doc: snapDoc(p, out) }); s.sent.set(p, js); }
+      });
+      s.sent.forEach(function (_, p) { if (!s.raw.has(p)) { s.sent.delete(p); changes.push({ type: 'removed', doc: snapDoc(p, null) }); } });
       if (changes.length || s.first) {
         s.first = false;
         var docs = changes.filter(function (x) { return x.type !== 'removed'; }).map(function (x) { return x.doc; });
@@ -144,6 +154,36 @@
       if (s.first && s.fails === 3 && s.err) s.err(e);
     }
     s.busy = false;
+  }
+  // Each signer's notes start on their own page 1. When someone sees everyone's notes,
+  // signers are laid out one after another (in the order they first signed), each on their own pages.
+  var pageOff = new Map(), totalPages = 0;
+  function pagesOf(d) { var n = 0; ((d && d.items) || []).forEach(function (it) { n = Math.max(n, (it.g | 0) + 1); }); return Math.max(1, n); }
+  function computePages(s) {
+    pageOff.clear(); totalPages = 0;
+    if (!allView) return;
+    var list = [];
+    s.raw.forEach(function (d, p) { if (d && d.items && d.items.length) list.push({ id: p.split('/')[1], c: +d.c || +d.at || 0, d: d }); });
+    list.sort(function (a, b) { return a.c - b.c || (a.id < b.id ? -1 : 1); });
+    list.forEach(function (e) { pageOff.set(e.id, totalPages); totalPages += pagesOf(e.d); });
+  }
+  function shiftItems(d, off) {
+    if (!off || !d || !Array.isArray(d.items)) return d;
+    var o = JSON.parse(JSON.stringify(d));
+    o.items.forEach(function (it) { it.g = Math.max(0, (it.g | 0) + off); });
+    return o;
+  }
+  function notesSub() { for (var i = 0; i < subs.length; i++) if (subs[i].c === 'notes') return subs[i]; return null; }
+  function prepareWrite(path, data) {
+    if (!/^notes\//.test(path) || !data || typeof data !== 'object') return data;
+    var id = path.split('/')[1], ns = notesSub(), raw = ns && ns.raw.get(path);
+    var o = JSON.parse(JSON.stringify(data));
+    o.c = (raw && raw.c) || Date.now();
+    if (allView && Array.isArray(o.items)) {
+      var off = pageOff.has(id) ? pageOff.get(id) : (id === me.id ? totalPages : 0);
+      o.items.forEach(function (it) { it.g = Math.max(0, (it.g | 0) - off); });
+    }
+    return o;
   }
   var pokeT = 0;
   function poke() { clearTimeout(pokeT); pokeT = setTimeout(function () { subs.forEach(poll); }, 250); }
