@@ -33,9 +33,11 @@
   var isOwner = false;
   var ownerCheck = ownerKey ? rpc('am_owner', { p_owner: ownerKey }).then(function (v) { isOwner = v === true; return isOwner; }).catch(function () { return false; }) : Promise.resolve(false);
   var mode = rpc('my_access', { p_owner: ownerKey || null, p_view: viewKey || null }).catch(function () { return 'guest'; });
-  var allView = false;
+  var allView = false, readOnly = false;
   mode.then(function (md) {
     allView = md !== 'guest';
+    readOnly = md === 'viewer';
+    if (readOnly) { var st = document.createElement('style'); st.textContent = '#notice,#how,#ph-btn{display:none!important}'; document.head.appendChild(st); }
     subs.forEach(function (x) { if (x.c === 'notes') { x.sent.clear(); poll(x); } });
     if (md === 'guest') return;
     function put() {
@@ -85,7 +87,7 @@
   // ask for the name when someone starts signing
   document.addEventListener('click', function (e) {
     var b = e.target.closest && e.target.closest('#b-sign');
-    if (!b || me.joined) return;
+    if (!b || me.joined || readOnly) return;
     e.stopImmediatePropagation(); e.preventDefault();
     askName().then(function (ok) { if (ok) b.click(); });
   }, true);
@@ -101,6 +103,7 @@
       id: path.split('/')[1],
       get: async function () { var r = await rpc('get_docs', creds({ p_paths: [path] })); return snapDoc(path, r[0] ? r[0].data : null); },
       set: async function (data) {
+        if ((await mode) === 'viewer') { var ev = new Error('read only'); ev.code = 'permission_denied'; throw ev; }
         if (/^(notes|photos)\//.test(path) && !(await ensureJoined())) { var e0 = new Error('not signed'); e0.code = 'unauthenticated'; throw e0; }
         var ok = await rpc('put_doc', { p_path: path, p_data: prepareWrite(path, data), p_id: me.id, p_secret: me.secret, p_owner: ownerKey || null });
         if (ok !== true) { var e = new Error('not allowed'); e.code = 'permission_denied'; throw e; }
@@ -159,13 +162,16 @@
   // signers are laid out one after another (in the order they first signed), each on their own pages.
   var pageOff = new Map(), totalPages = 0;
   function pagesOf(d) { var n = 0; ((d && d.items) || []).forEach(function (it) { n = Math.max(n, (it.g | 0) + 1); }); return Math.max(1, n); }
+  var pageList = [];
   function computePages(s) {
-    pageOff.clear(); totalPages = 0;
+    pageOff.clear(); totalPages = 0; pageList = [];
     if (!allView) return;
     var list = [];
     s.raw.forEach(function (d, p) { if (d && d.items && d.items.length) list.push({ id: p.split('/')[1], c: +d.c || +d.at || 0, d: d }); });
     list.sort(function (a, b) { return a.c - b.c || (a.id < b.id ? -1 : 1); });
-    list.forEach(function (e) { pageOff.set(e.id, totalPages); totalPages += pagesOf(e.d); });
+    list.forEach(function (e) { var n = pagesOf(e.d); pageOff.set(e.id, totalPages); pageList.push({ id: e.id, from: totalPages, n: n }); totalPages += n; });
+    var need = list.map(function (e) { return e.id; }).filter(function (x) { return !names.has(x); });
+    if (need.length) user.profiles(need).catch(function () {});
   }
   function shiftItems(d, off) {
     if (!off || !d || !Array.isArray(d.items)) return d;
@@ -185,6 +191,17 @@
     }
     return o;
   }
+  window.__pageLabel = function (page, total) {
+    if (!allView) return null;
+    for (var i = 0; i < pageList.length; i++) {
+      var e = pageList[i];
+      if (page >= e.from && page < e.from + e.n) {
+        var nm = names.get(e.id) || 'a guest';
+        return 'From ' + nm + (e.n > 1 ? ' (' + (page - e.from + 1) + '/' + e.n + ')' : '') + ' \u00b7 ' + (page + 1) + ' of ' + total;
+      }
+    }
+    return 'Page ' + (page + 1) + ' of ' + total;
+  };
   var pokeT = 0;
   function poke() { clearTimeout(pokeT); pokeT = setTimeout(function () { subs.forEach(poll); }, 250); }
   setInterval(function () { if (!document.hidden) subs.forEach(poll); }, 5000);
@@ -196,7 +213,7 @@
   var names = new Map();
   var user = Object.freeze({
     id: async function () { return me.id; },
-    can: async function () { return true; },
+    can: async function () { return (await mode) !== 'viewer'; },
     isOwner: async function () { return ownerCheck; },
     canEdit: async function () { return ownerCheck; },
     profiles: async function (ids) {
